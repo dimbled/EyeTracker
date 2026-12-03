@@ -28,6 +28,8 @@ parser.add_argument("--sessions-dir", default=os.path.join(os.path.dirname(os.pa
 parser.add_argument("--no-log", action="store_true", help="do not record a session")
 parser.add_argument("--position-file", default=None,
                     help="also overwrite this file with the latest 'x,y' screen position (old behaviour)")
+parser.add_argument("--overlay", action="store_true",
+                    help="show a live gaze marker floating over the screen (starts gaze_overlay.py)")
 parser.add_argument("--fixed-canvas", action="store_true",
                     help="use the original fixed +/-15 x +/-5 degree mapping instead of the progressive canvas")
 parser.add_argument("--landmark-backend", choices=["auto", "solutions", "tasks"], default="auto",
@@ -144,6 +146,19 @@ if not args.no_log:
 nose_indices = [4, 45, 275, 220, 440, 1, 5, 51, 281, 44, 274, 241, 
                 461, 125, 354, 218, 438, 195, 167, 393, 165, 391,
                 3, 248]
+
+# === Live on-screen gaze overlay (separate process following the position file) ===
+overlay_proc = None
+if args.overlay:
+    import subprocess
+    import tempfile
+    if not args.position_file:
+        args.position_file = os.path.join(tempfile.gettempdir(), "gazegaze_position.txt")
+    overlay_proc = subprocess.Popen(
+        [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "gaze_overlay.py"),
+         args.position_file, "--exit-with-stdin"],
+        stdin=subprocess.PIPE)
+    print(f"[Overlay] Live gaze marker started (following {args.position_file}). It appears after calibration (C).")
 
 def write_screen_position(x, y):
     """Optionally write the latest screen position to --position-file."""
@@ -1103,6 +1118,8 @@ while cap.isOpened():
 
 cap.release()
 face_mesh.close()
+if overlay_proc is not None:
+    overlay_proc.terminate()
 if logger is not None:
     logger.close()
     print(f"[Session] Saved {logger.frames} frames to {logger.dir}")

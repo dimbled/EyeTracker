@@ -204,3 +204,38 @@ def test_full_analysis_pipeline(tmp_path):
     assert summary["tracking_pct"] == pytest.approx(100 * 48 / 58, abs=0.01)
     assert summary["aois"][0]["fixations"] == 1
     assert summary["final_canvas_deg"] == {"left": -4.0, "right": 4.0, "bottom": -2.5, "top": 2.5}
+
+
+# ------------------------------------------------------------------ replay
+def test_replay_renders_and_writes_video(tmp_path):
+    cv2 = pytest.importorskip("cv2")
+    from gazegaze.replay import Replay
+
+    d = write_synthetic_session(tmp_path)
+    r = Replay(d, max_width=640, fps=10)
+    assert r.size == (640, 360)
+    img = r.render(0.3)                        # during the first fixation at (400, 300)
+    assert img.shape == (360, 640, 3)
+    # Gaze dot (yellow) drawn near the scaled gaze point.
+    x, y = int(400 / 3), int(300 / 3)
+    patch = img[y - 6:y + 7, x - 6:x + 7].reshape(-1, 3)
+    assert ((patch[:, 1] > 200) & (patch[:, 2] > 200) & (patch[:, 0] < 80)).any()
+    # During the face-lost gap there is no gaze dot.
+    assert not np.array_equal(r.render(1.4), r.render(0.3))
+    out = str(tmp_path / "replay.mp4")
+    n = r.write_video(out)
+    assert n == len(list(r.frames()))
+    cap = cv2.VideoCapture(out)
+    assert cap.isOpened() and int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) == n
+
+
+def test_overlay_reads_position(tmp_path):
+    pytest.importorskip("tkinter")
+    from gaze_overlay import read_position
+
+    p = tmp_path / "pos.txt"
+    assert read_position(str(p)) is None
+    p.write_text("12,34\n")
+    assert read_position(str(p)) == (12, 34)
+    p.write_text("garbage")
+    assert read_position(str(p)) is None

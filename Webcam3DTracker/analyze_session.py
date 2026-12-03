@@ -11,6 +11,7 @@ Writes into SESSION/analysis/:
     heatmap.png     gaze density over the screen
     scanpath.png    fixations in order, circle size ~ duration
     aois.csv        per-AOI fixations, dwell time, time to first fixation (with --aois)
+    replay.mp4      animated gaze replay (with --replay; see also replay_session.py)
 
 An AOI file is a JSON list of screen-pixel rectangles:
     [{"name": "header", "x": 0, "y": 0, "w": 1920, "h": 120}, ...]
@@ -46,6 +47,7 @@ def main(argv=None):
     p.add_argument("--dispersion", type=float, default=None,
                    help="fixation dispersion threshold in px (default 3%% of screen diagonal)")
     p.add_argument("--min-fixation", type=float, default=0.1, help="minimum fixation duration in s (default 0.1)")
+    p.add_argument("--replay", action="store_true", help="also render an animated replay.mp4")
     a = p.parse_args(argv)
 
     if a.latest:
@@ -57,8 +59,15 @@ def main(argv=None):
 
     summary = analyze(session, out_dir=a.out, background=a.background, aoi_path=a.aois,
                       max_dispersion=a.dispersion, min_duration=a.min_fixation)
+    out_dir = a.out or os.path.join(session, "analysis")
+    if a.replay:
+        from gazegaze.replay import Replay
+
+        Replay(session, background=a.background, max_width=1280,
+               max_dispersion=a.dispersion, min_fixation=a.min_fixation).write_video(
+            os.path.join(out_dir, "replay.mp4"))
     print(json.dumps(summary, indent=2))
-    print(f"\nResults written to {a.out or os.path.join(session, 'analysis')}")
+    print(f"\nResults written to {out_dir}")
 
 
 if __name__ == "__main__":

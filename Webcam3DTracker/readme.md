@@ -7,6 +7,8 @@ A 3D eye tracker that works with an ordinary webcam. It builds on Jason Orlosky'
 
 - **Session recording:** every run records a timestamped CSV of gaze, head and screen data.
 - **Analysis tools:** summary statistics, fixation detection, a heatmap, a scanpath and areas of interest (AOIs).
+- **Gaze animation:** a live marker that floats over your screen while tracking (`--overlay`), and an
+  animated replay of any recorded session (`replay_session.py`), shown in a window or saved as an .mp4.
 - **Progressive canvas (auto-calibration):** the screen mapping starts small and grows as you look
   around the screen, instead of using a fixed angle range or a calibration grid.
 - **Portability:** no hard-coded paths, a choice of camera, the `keyboard` package is optional, and it
@@ -36,12 +38,18 @@ Quick start
 3. **Slowly look at the four edges and corners of your screen** for about half a second each.
    The canvas grows to match your monitor, and the console prints `[Canvas] expanded ...`.
    Press **B** to freeze it once the cursor reaches all the edges.
-4. Press **F7** (or **M** in the video window) to let your gaze drive the mouse.
+4. Press **F7** (or **M** in the video window) to let your gaze drive the mouse. To see your gaze
+   without moving the mouse, start the tracker with `--overlay`, which shows a green ring over the screen.
 5. Press **Q** to quit. The console prints the session folder and the command to analyze it.
 6. Analyze the session:
    ```bash
    python analyze_session.py --latest
    python analyze_session.py sessions/2026-12-03_16-45-02 --background screenshot.png --aois aois.json
+   ```
+7. Watch it back:
+   ```bash
+   python replay_session.py --latest                         # play in a window
+   python replay_session.py --latest --video replay.mp4      # save a video
    ```
 
 
@@ -71,6 +79,7 @@ Command-line options
 | `--sessions-dir DIR` | where sessions are saved (default `Webcam3DTracker/sessions`) |
 | `--no-log` | don't record a session |
 | `--position-file FILE` | also keep the latest `x,y` in FILE (the original script's output, e.g. for Unity) |
+| `--overlay` | show a live gaze ring floating over the screen (see below) |
 | `--fixed-canvas` | use the original fixed ±15° × ±5° mapping instead of the progressive canvas |
 | `--landmark-backend auto\|solutions\|tasks` | force a MediaPipe API |
 
@@ -89,6 +98,27 @@ webcam is rarely centered on the monitor.
 - Edges stop growing at ±35° and ±25°. **B** freezes the canvas, and **V** starts it over.
 
 The canvas bounds are logged every frame, so you can see how quickly calibration converged.
+
+
+Animating the gaze
+-----
+**Live, on the screen itself:** `python MonitorTracking.py --overlay` starts `gaze_overlay.py`, a small
+always-on-top ring that follows your gaze over every window. It shows up once you calibrate (C), hides
+when tracking is lost, and closes with the tracker. It uses only tkinter. The area around the ring is
+transparent on Windows and macOS; on Linux it sits on a small dark square. To run it separately (for
+example on a second machine that reads the same file):
+```bash
+python MonitorTracking.py --position-file gaze_position.txt
+python gaze_overlay.py gaze_position.txt --radius 30 --color "#ff3366"
+```
+
+**Replay of a recorded session:** `replay_session.py` animates the gaze point with a fading trail over
+the screen (or over a screenshot with `--background`). It also shows a ring on the current fixation,
+the session time, a progress bar, and events such as calibrations and markers as they happen.
+- In a window: Space pauses, Left/Right or A/D seek 5 seconds, and Q/Esc quits.
+- `--video out.mp4` saves the replay, and `--speed 2` plays at twice real time.
+- `--trail 1.0` sets the trail length in seconds.
+- `analyze_session.py --replay` also writes `analysis/replay.mp4`.
 
 
 Session data
@@ -120,6 +150,7 @@ Analysis output
   Gaps longer than 75 ms, such as blinks or a lost face, end a fixation.
 - `heatmap.png`: gaze density, optionally over a screenshot (`--background`).
 - `scanpath.png`: numbered fixations, with circle area proportional to duration.
+- `replay.mp4`: with `--replay`, an animated replay of the session.
 - `aois.csv`: with `--aois`, the fixation count, dwell time and time to first fixation for each area.
   The AOI file is JSON:
   ```json
