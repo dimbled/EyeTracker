@@ -1,50 +1,150 @@
-**Eye Tracking and Monitor Control**
+**Gaze Gaze: Webcam Eye Tracking with Session Logging and a Self-Calibrating Canvas**
 
 ====================================
 
-This is a 3D eye tracker that works with your webcam. This is only in the protoype stage, and I still need to optimize heavily and implement a multi-point calibration. 
+A 3D eye tracker that works with an ordinary webcam. It builds on Jason Orlosky's prototype
+(https://www.youtube.com/@jeoresearch) and adds:
 
-To help support this software and other open-source projects, please consider subscribing to my YouTube channel:
-https://www.youtube.com/@jeoresearch
-
-Or join for $1 per month:
-https://www.youtube.com/@jeoresearch/join
-
-Recommended webcam (used in testing, ~$37):
-https://amzn.to/43of401
+- **Session recording:** every run records a timestamped CSV of gaze, head and screen data.
+- **Analysis tools:** summary statistics, fixation detection, a heatmap, a scanpath and areas of interest (AOIs).
+- **Progressive canvas (auto-calibration):** the screen mapping starts small and grows as you look
+  around the screen, instead of using a fixed angle range or a calibration grid.
+- **Portability:** no hard-coded paths, a choice of camera, the `keyboard` package is optional, and it
+  works on both old and new MediaPipe versions.
 
 
-Usage
+Install
 -----
-
-Connect a webcam. By default, camera index 0 is used. Change in code if needed.
-
-Run the tracker:
-python MonitorTracking.py
-
-Windows will open showing:
-- Integrated Eye Tracking: live video with eye landmarks, gaze rays, and calibration overlays.
-- Head/Eye Debug: a 3D orbit-view with the head, gaze vectors, and the calibrated virtual monitor.
+```bash
+pip install -r requirements.txt
+```
+- Any recent Python 3 works. On MediaPipe 0.10.30 or newer, which is the only option on Python 3.13+, the
+  tracker uses the MediaPipe Tasks Face Landmarker and downloads its model (~4 MB) to `models/` on first run.
+- On Linux, `pyautogui` also needs tkinter (`sudo apt-get install python3-tk`).
 
 
-Interactive controls:
+Quick start
 -----
-- c = calibrate (screen center)
-- F7 = toggle mouse control (disabled by default)
-- j/l = orbit yaw left/right
-- i/k = orbit pitch up/down
-- [ / ] = zoom orbit view out/in
-- r = reset orbit view
-- x = stamp a green marker on the monitor where your gaze hits
+1. Run the tracker:
+   ```bash
+   python MonitorTracking.py               # camera 0
+   python MonitorTracking.py --camera 1    # another camera
+   python MonitorTracking.py --width 1280 --height 720
+   ```
+2. Sit normally, **look at the center of your screen and press C**. This locks the eye model and
+   starts the canvas.
+3. **Slowly look at the four edges and corners of your screen** for about half a second each.
+   The canvas grows to match your monitor, and the console prints `[Canvas] expanded ...`.
+   Press **B** to freeze it once the cursor reaches all the edges.
+4. Press **F7** (or **M** in the video window) to let your gaze drive the mouse.
+5. Press **Q** to quit. The console prints the session folder and the command to analyze it.
+6. Analyze the session:
+   ```bash
+   python analyze_session.py --latest
+   python analyze_session.py sessions/2026-12-03_16-45-02 --background screenshot.png --aois aois.json
+   ```
+
+
+Controls
+-----
+- c = calibrate: look at the screen center (locks the eye spheres and resets the canvas)
+- s = re-center the screen mapping on where you are looking now
+- v = reset the canvas to its initial size
+- b = freeze or unfreeze canvas growth
+- F7 / m = toggle mouse control (disabled by default)
+- x = stamp a marker where your gaze hits; also logged as an event
+- j/l = orbit yaw left/right, i/k = orbit pitch up/down
+- [ / ] = zoom orbit view out/in, r = reset orbit view
 - q = quit
 
-Notes
+If the `keyboard` package isn't installed or usable (it needs root on Linux), keys only work while
+one of the tracker's windows is focused. The orbit keys then move one step per press.
+
+
+Command-line options
 -----
-Make sure you look at screen center when pressing c. The debug view won't render until you do this. 
-Markers (x key) allow quick tests of where the system thinks you are looking.
+| Option | Meaning |
+| --- | --- |
+| `--camera N` | camera index (default 0) |
+| `--video FILE` | process a video file instead of a camera |
+| `--width W --height H` | request a camera resolution |
+| `--sessions-dir DIR` | where sessions are saved (default `Webcam3DTracker/sessions`) |
+| `--no-log` | don't record a session |
+| `--position-file FILE` | also keep the latest `x,y` in FILE (the original script's output, e.g. for Unity) |
+| `--fixed-canvas` | use the original fixed ±15° × ±5° mapping instead of the progressive canvas |
+| `--landmark-backend auto\|solutions\|tasks` | force a MediaPipe API |
+
+
+How the progressive canvas works
+-----
+After you press C, gaze angles are measured relative to the point you were looking at. The canvas is
+a box in angle space, starting at ±4° horizontally and ±2.5° vertically, that is stretched to fill the
+screen. Each frame's calibrated gaze goes into a short window of 9 frames. When the **median** of that
+window sits past an edge, that edge moves out to it. Each edge grows independently, because the
+webcam is rarely centered on the monitor.
+
+- Brief spikes such as blinks, landmark glitches and quick glances don't move the median, so they
+  don't stretch the canvas.
+- Gaze far outside any plausible screen (more than 1.5 × the limit) counts as looking away and is ignored.
+- Edges stop growing at ±35° and ±25°. **B** freezes the canvas, and **V** starts it over.
+
+The canvas bounds are logged every frame, so you can see how quickly calibration converged.
+
+
+Session data
+-----
+Each run creates `sessions/<date>_<time>/`:
+
+- `metadata.json`: screen size, camera, MediaPipe version and backend, canvas settings, start and end
+  time, frame counts.
+- `gaze.csv`: one row per camera frame, including frames with no face.
+  - `t`: seconds since start. `frame`: frame index.
+  - `face`: 1 if a face was found. `tracking`: 1 if calibrated gaze is valid.
+  - `yaw`, `pitch`: calibrated gaze angles in degrees (+yaw = right, +pitch = up).
+  - `dir_x`, `dir_y`, `dir_z`: smoothed 3D gaze direction. `head_x`, `head_y`, `head_z`: head center.
+  - `screen_x`, `screen_y`: mapped screen pixel.
+  - `canvas_left`, `canvas_right`, `canvas_bottom`, `canvas_top`: canvas bounds in degrees.
+  - `mouse`: 1 if mouse control was on.
+- `events.csv`: calibrations, re-centers, canvas resets and freezes, markers and mouse toggles, each
+  with a time and frame.
+
+
+Analysis output
+-----
+`analyze_session.py` writes to `<session>/analysis/`:
+
+- `summary.json`: duration, fps, face-detection and tracking rates, screen coverage, fixation count and
+  mean duration, final canvas.
+- `fixations.csv`: fixations found by dispersion-threshold detection (I-DT). The default threshold is 3%
+  of the screen diagonal with a 100 ms minimum; change it with `--dispersion` and `--min-fixation`.
+  Gaps longer than 75 ms, such as blinks or a lost face, end a fixation.
+- `heatmap.png`: gaze density, optionally over a screenshot (`--background`).
+- `scanpath.png`: numbered fixations, with circle area proportional to duration.
+- `aois.csv`: with `--aois`, the fixation count, dwell time and time to first fixation for each area.
+  The AOI file is JSON:
+  ```json
+  [{"name": "header", "x": 0, "y": 0, "w": 1920, "h": 120},
+   {"name": "sidebar", "x": 0, "y": 120, "w": 300, "h": 960}]
+  ```
+
+The same functions are available in Python (`gazegaze.analysis.load_session`, `detect_fixations`,
+`heatmap_image`, ...) for notebooks.
+
+
+Tests
+-----
+```bash
+pip install pytest
+python -m pytest tests
+```
+The tests cover the gaze angles, the canvas, logging, fixation detection and the full analysis
+pipeline. They don't need a camera or MediaPipe.
+
 
 Troubleshooting
 -----
-- If gaze appears jittery, increase filter_length.
-- If the wrong camera opens, change cv2.VideoCapture(0) to another index.
-- For better accuracy, use consistent lighting and this webcam: https://amzn.to/43of401.
+- If gaze is jittery, increase `filter_length` in `MonitorTracking.py`.
+- If the wrong camera opens, use `--camera 1` (or 2, ...).
+- If the cursor sticks to an edge, keep looking around the screen so the canvas can grow, or press
+  V to start over after moving your chair.
+- For better accuracy, use consistent, frontal lighting.
