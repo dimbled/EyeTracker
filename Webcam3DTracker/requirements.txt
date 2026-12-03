@@ -3,4 +3,8 @@ numpy
 mediapipe
 scipy
 pyautogui
-keyboard
+# Optional: held-key orbit controls and a global F7 hotkey (needs root on Linux).
+# Without it the tracker uses keys pressed in its OpenCV windows instead.
+# keyboard
+# For running the tests:
+# pytest

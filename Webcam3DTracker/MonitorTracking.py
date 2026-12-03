@@ -1,14 +1,53 @@
+import argparse
 import cv2
 import numpy as np
 import os
-import mediapipe as mp
+import sys
 import time
 import math
 from scipy.spatial.transform import Rotation as Rscipy
 from collections import deque
 import pyautogui
 import threading
-import keyboard
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from gazegaze import __version__ as GAZEGAZE_VERSION
+from gazegaze.canvas import ProgressiveCanvas, FixedCanvas
+from gazegaze.datalog import SessionLogger, write_latest_position
+from gazegaze.geometry import gaze_angles
+from gazegaze.landmarks import FaceLandmarks
+
+# --- Command line options ---
+parser = argparse.ArgumentParser(description="Webcam 3D eye tracker with session logging and a self-calibrating screen canvas.")
+parser.add_argument("--camera", type=int, default=0, help="camera index (default 0)")
+parser.add_argument("--video", default=None, help="read frames from a video file instead of a camera")
+parser.add_argument("--width", type=int, default=0, help="requested camera width, e.g. 1280 (default: camera default)")
+parser.add_argument("--height", type=int, default=0, help="requested camera height, e.g. 720")
+parser.add_argument("--sessions-dir", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "sessions"),
+                    help="where session recordings are written (default: Webcam3DTracker/sessions)")
+parser.add_argument("--no-log", action="store_true", help="do not record a session")
+parser.add_argument("--position-file", default=None,
+                    help="also overwrite this file with the latest 'x,y' screen position (old behaviour)")
+parser.add_argument("--fixed-canvas", action="store_true",
+                    help="use the original fixed +/-15 x +/-5 degree mapping instead of the progressive canvas")
+parser.add_argument("--landmark-backend", choices=["auto", "solutions", "tasks"], default="auto",
+                    help="MediaPipe API to use (auto picks the legacy API when installed)")
+args = parser.parse_args()
+
+# The 'keyboard' package gives held-key orbit control and a global F7 hotkey, but it
+# needs root on Linux and is unreliable on macOS. Fall back to OpenCV key presses.
+try:
+    import keyboard
+    keyboard.is_pressed('f7')
+except Exception as e:  # ImportError, or OSError/permission errors on Linux/macOS
+    keyboard = None
+    print(f"[Keys] 'keyboard' package unavailable ({e}); using OpenCV window keys. Press M to toggle mouse control.")
+last_key = -1  # last key from cv2.waitKey, used when 'keyboard' is unavailable
+
+def key_down(name):
+    if keyboard is not None:
+        return keyboard.is_pressed(name)
+    return len(name) == 1 and last_key == ord(name)
 
 # Screen and mouse control setup (from old script)
 MONITOR_WIDTH, MONITOR_HEIGHT = pyautogui.size()
@@ -59,20 +98,46 @@ R_ref_nose = [None]
 R_ref_forehead = [None]
 calibration_nose_scale = None
 
-# Initialize MediaPipe FaceMesh
-mp_face_mesh = mp.solutions.face_mesh
-face_mesh = mp_face_mesh.FaceMesh(
-    static_image_mode=False,
-    max_num_faces=1,
-    refine_landmarks=True,
-    min_detection_confidence=0.5,
-    min_tracking_confidence=0.5
-)
+# Initialize MediaPipe face + iris landmarks (legacy FaceMesh or Tasks FaceLandmarker)
+face_mesh = FaceLandmarks(backend=args.landmark_backend)
+print(f"[Landmarks] mediapipe {face_mesh.version}, backend={face_mesh.backend}")
 
 # === Open webcam ===
-cap = cv2.VideoCapture(0)
+cap = cv2.VideoCapture(args.video if args.video else args.camera)
+if args.width:
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
+if args.height:
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height)
+if not cap.isOpened():
+    sys.exit(f"Could not open {args.video!r}." if args.video else f"Could not open camera {args.camera}. Try --camera 1.")
 w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
 h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+
+# === Screen canvas (gaze angle -> screen pixels) ===
+if args.fixed_canvas:
+    canvas = FixedCanvas(MONITOR_WIDTH, MONITOR_HEIGHT)
+else:
+    canvas = ProgressiveCanvas(MONITOR_WIDTH, MONITOR_HEIGHT)
+
+# === Session recording ===
+logger = None
+if not args.no_log:
+    logger = SessionLogger(args.sessions_dir, metadata={
+        "tracker": "Webcam3DTracker/MonitorTracking.py",
+        "gazegaze_version": GAZEGAZE_VERSION,
+        "screen_width": MONITOR_WIDTH,
+        "screen_height": MONITOR_HEIGHT,
+        "camera_index": None if args.video else args.camera,
+        "video": args.video,
+        "camera_width": w,
+        "camera_height": h,
+        "camera_fps": cap.get(cv2.CAP_PROP_FPS),
+        "mediapipe": face_mesh.version,
+        "landmark_backend": face_mesh.backend,
+        "filter_length": filter_length,
+        "canvas": canvas.params(),
+    })
+    print(f"[Session] Recording to {logger.dir}")
 
 # === Nose-only landmark indices (for stable up/down eye sphere tracking) ===
 # These landmarks are near the nose and are less affected by lateral head movement
@@ -80,13 +145,10 @@ nose_indices = [4, 45, 275, 220, 440, 1, 5, 51, 281, 44, 274, 241,
                 461, 125, 354, 218, 438, 195, 167, 393, 165, 391,
                 3, 248]
 
-# ===== NEW: File writing for screen position =====
-screen_position_file = "C:/Storage/Google Drive/Software/EyeTracker3DPython/screen_position.txt"
-
 def write_screen_position(x, y):
-    """Write screen position to file, overwriting the same line"""
-    with open(screen_position_file, 'w') as f:
-        f.write(f"{x},{y}\n")
+    """Optionally write the latest screen position to --position-file."""
+    if args.position_file:
+        write_latest_position(args.position_file, x, y)
 
 def _rot_x(a):
     ca, sa = math.cos(a), math.sin(a)
@@ -188,23 +250,23 @@ def update_orbit_from_keys():
     changed = False
 
     # Rotate
-    if keyboard.is_pressed('j'):  # yaw left
+    if key_down('j'):  # yaw left
         orbit_yaw -= yaw_step; changed = True
-    if keyboard.is_pressed('l'):  # yaw right
+    if key_down('l'):  # yaw right
         orbit_yaw += yaw_step; changed = True
-    if keyboard.is_pressed('i'):  # pitch up
+    if key_down('i'):  # pitch up
         orbit_pitch += pitch_step; changed = True
-    if keyboard.is_pressed('k'):  # pitch down
+    if key_down('k'):  # pitch down
         orbit_pitch -= pitch_step; changed = True
 
     # Zoom
-    if keyboard.is_pressed('['):  # zoom out
+    if key_down('['):  # zoom out
         orbit_radius += zoom_step; changed = True
-    if keyboard.is_pressed(']'):  # zoom in
+    if key_down(']'):  # zoom in
         orbit_radius = max(80.0, orbit_radius - zoom_step); changed = True
 
     # Reset (prints every frame while held)
-    if keyboard.is_pressed('r'):
+    if key_down('r'):
         orbit_yaw = 0.0
         orbit_pitch = 0.0
         orbit_radius = 600.0
@@ -360,64 +422,26 @@ def compute_and_draw_coordinate_box(frame, face_landmarks, indices, ref_matrix_c
 
     return center, R_final, points_3d
 
-def convert_gaze_to_screen_coordinates(combined_gaze_direction, calibration_offset_yaw, calibration_offset_pitch):
+_last_printed_bounds = None
+
+def convert_gaze_to_screen_coordinates(combined_gaze_direction, calibration_offset_yaw, calibration_offset_pitch,
+                                       update_canvas=False):
     """
-    Convert 3D gaze direction vector to 2D screen coordinates
-    This function is adapted from the old script's vector-to-screen mapping logic
+    Convert a 3D gaze direction to 2D screen coordinates via the screen canvas.
+    Returns (screen_x, screen_y, raw_yaw_deg, raw_pitch_deg); raw angles exclude the calibration offset.
+    With update_canvas=True the progressive canvas may expand to include this sample.
     """
-    # Reference forward direction (camera looking straight ahead)
-    reference_forward = np.array([0, 0, -1])  # Z-axis into the screen
-
-    # Normalize the gaze direction
-    avg_direction = combined_gaze_direction / np.linalg.norm(combined_gaze_direction)
-
-    # Horizontal (yaw) angle from reference (project onto XZ plane)
-    xz_proj = np.array([avg_direction[0], 0, avg_direction[2]])
-    xz_proj /= np.linalg.norm(xz_proj)
-    yaw_rad = math.acos(np.clip(np.dot(reference_forward, xz_proj), -1.0, 1.0))
-    if avg_direction[0] < 0:
-        yaw_rad = -yaw_rad  # left is negative
-
-    # Vertical (pitch) angle from reference (project onto YZ plane)
-    yz_proj = np.array([0, avg_direction[1], avg_direction[2]])
-    yz_proj /= np.linalg.norm(yz_proj)
-    pitch_rad = math.acos(np.clip(np.dot(reference_forward, yz_proj), -1.0, 1.0))
-    if avg_direction[1] > 0:
-        pitch_rad = -pitch_rad  # up is positive
-
-    # Convert to degrees and re-center around 0
-    yaw_deg = np.degrees(yaw_rad)
-    pitch_deg = np.degrees(pitch_rad)
-
-    # Convert left rotations to 0-180 (from old script logic)
-    if yaw_deg < 0:
-        yaw_deg = -(yaw_deg)
-    elif yaw_deg > 0:
-        yaw_deg = - yaw_deg
-
-    #yaw is now converted to -90 (looking directly left) to +90 (looking directly right), wrt camera
-    #pitch is now converted to +90 (looking straight up) and -90 (looking straight down), wrt camera
-    
-    raw_yaw_deg = yaw_deg
-    raw_pitch_deg = pitch_deg
-
-    
-    # Specify degrees at which screen border will be reached
-    yawDegrees = 5 * 3  # x degrees left or right
-    pitchDegrees = 2.0 * 2.5  # x degrees up or down
-
-    # Apply calibration offsets
-    yaw_deg += calibration_offset_yaw
-    pitch_deg += calibration_offset_pitch
-
-    # Map to full screen resolution
-    screen_x = int(((yaw_deg + yawDegrees) / (2 * yawDegrees)) * MONITOR_WIDTH)
-    screen_y = int(((pitchDegrees - pitch_deg) / (2 * pitchDegrees)) * MONITOR_HEIGHT)
-
-    # Clamp screen position to monitor bounds
-    screen_x = max(10, min(screen_x, MONITOR_WIDTH - 10))
-    screen_y = max(10, min(screen_y, MONITOR_HEIGHT - 10))
-
+    raw_yaw_deg, raw_pitch_deg = gaze_angles(combined_gaze_direction)
+    yaw_deg = raw_yaw_deg + calibration_offset_yaw
+    pitch_deg = raw_pitch_deg + calibration_offset_pitch
+    if update_canvas and canvas.update(yaw_deg, pitch_deg):
+        global _last_printed_bounds
+        b = canvas.bounds.as_tuple()
+        # Only report growth of at least 1 degree on some edge, to keep the console readable.
+        if _last_printed_bounds is None or max(abs(x - y) for x, y in zip(b, _last_printed_bounds)) >= 1.0:
+            _last_printed_bounds = b
+            print(f"[Canvas] expanded: yaw {b[0]:.1f}..{b[1]:.1f} deg, pitch {b[2]:.1f}..{b[3]:.1f} deg")
+    screen_x, screen_y = canvas.to_screen(yaw_deg, pitch_deg)
     return screen_x, screen_y, raw_yaw_deg, raw_pitch_deg
 
 def render_debug_view_orbit(
@@ -666,7 +690,9 @@ def render_debug_view_orbit(
 
     # --- Key command help text in lower-left ---
     help_text = [
-        "C = calibrate screen center",
+        "C = calibrate (look at screen center)",
+        "S = re-center screen mapping",
+        "V = reset canvas, B = freeze canvas",
         "J = yaw left",
         "L = yaw right",
         "I = pitch up",
@@ -676,7 +702,7 @@ def render_debug_view_orbit(
         "R = reset view",
         "X = add marker",
         "q = quit",
-        "F7 = toggle mouse control"
+        "F7 / M = toggle mouse control"
     ]
 
     font        = cv2.FONT_HERSHEY_SIMPLEX
@@ -718,18 +744,26 @@ right_sphere_locked = False
 right_sphere_local_offset = None
 right_calibration_nose_scale = None
 
+def log_event(event, detail=""):
+    if logger is not None:
+        logger.log_event(event, detail)
+
+if logger is not None:
+    import atexit
+    atexit.register(logger.close)  # finish the session files even if the loop crashes
+
 while cap.isOpened():
     ret, frame = cap.read()
     if not ret:
         break
 
     combined_dir = None  # will be filled once you compute a smoothed direction
+    log_row = {"face": 0, "tracking": 0, "mouse": mouse_control_enabled}
 
-    frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-    results = face_mesh.process(frame_rgb)
+    face_landmarks = face_mesh.process(frame)
 
-    if results.multi_face_landmarks:
-        face_landmarks = results.multi_face_landmarks[0].landmark
+    if face_landmarks is not None:
+        log_row["face"] = 1
 
         # Index for left iris center point (from MediaPipe's iris model)
         left_iris_idx = 468
@@ -811,7 +845,19 @@ while cap.isOpened():
             screen_x, screen_y, raw_yaw, raw_pitch = convert_gaze_to_screen_coordinates(
                 avg_combined_direction, 
                 calibration_offset_yaw, 
-                calibration_offset_pitch
+                calibration_offset_pitch,
+                update_canvas=True
+            )
+
+            b = canvas.bounds
+            log_row.update(
+                tracking=1,
+                yaw=raw_yaw + calibration_offset_yaw,
+                pitch=raw_pitch + calibration_offset_pitch,
+                dir_x=avg_combined_direction[0], dir_y=avg_combined_direction[1], dir_z=avg_combined_direction[2],
+                head_x=head_center[0], head_y=head_center[1], head_z=head_center[2],
+                screen_x=screen_x, screen_y=screen_y,
+                canvas_left=b.left, canvas_right=b.right, canvas_bottom=b.bottom, canvas_top=b.top,
             )
 
             # Update mouse target
@@ -861,10 +907,7 @@ while cap.isOpened():
         update_orbit_from_keys()
 
         # Build 3D landmarks in your existing scale (x*w, y*h, z*w)
-        landmarks3d = None
-        if results.multi_face_landmarks:
-            lm = results.multi_face_landmarks[0].landmark
-            landmarks3d = np.array([[p.x * w, p.y * h, p.z * w] for p in lm], dtype=float)
+        landmarks3d = np.array([[p.x * w, p.y * h, p.z * w] for p in face_landmarks], dtype=float)
 
         render_debug_view_orbit(
             h, w,
@@ -887,17 +930,39 @@ while cap.isOpened():
         )
 
 
+    if logger is not None:
+        logger.log_frame(**log_row)
+        if logger.frames == 1:
+            print("[Session] Logging frames.")
+    if logger is not None:
+        cv2.putText(frame, "REC", (w - 60, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2, cv2.LINE_AA)
+
     cv2.imshow("Integrated Eye Tracking", frame)
 
-    # Handle keyboard input
-    if keyboard.is_pressed('f7'):
+    key = cv2.waitKey(1) & 0xFF
+    last_key = key
+
+    # Handle mouse-control toggle (F7 via 'keyboard' when available, or M in the video window)
+    if (keyboard is not None and keyboard.is_pressed('f7')) or key == ord('m'):
         mouse_control_enabled = not mouse_control_enabled
         print(f"[Mouse Control] {'Enabled' if mouse_control_enabled else 'Disabled'}")
-        time.sleep(0.3)  # debounce to prevent rapid toggling
+        log_event("mouse_control", int(mouse_control_enabled))
+        if keyboard is not None:
+            time.sleep(0.3)  # debounce to prevent rapid toggling
 
-    key = cv2.waitKey(1) & 0xFF
     if key == ord('q'):
         break
+    elif key == ord('v'):
+        canvas.reset()
+        _last_printed_bounds = None
+        print("[Canvas] Reset to initial size. Look around the screen edges to grow it again.")
+        log_event("canvas_reset")
+    elif key == ord('b'):
+        canvas.frozen = not canvas.frozen
+        print(f"[Canvas] {'Frozen' if canvas.frozen else 'Expanding'}")
+        log_event("canvas_frozen", int(canvas.frozen))
+    elif key == ord('c') and face_landmarks is None:
+        print("[Calibrate] No face detected; look at the camera and try again.")
     elif key == ord('c') and not (left_sphere_locked and right_sphere_locked):
         current_nose_scale = compute_scale(nose_points_3d)
         # Lock LEFT eye
@@ -951,6 +1016,9 @@ while cap.isOpened():
 
 
         print("[Both Spheres Locked] Eye sphere calibration complete.")
+        canvas.reset()
+        log_event("calibrate_center", {"head": [float(v) for v in head_center]})
+        print("[Canvas] Look at the edges and corners of your screen to calibrate the canvas.")
     elif key == ord('s') and left_sphere_locked and right_sphere_locked:
         # Screen calibration - user should look at center of screen when pressing 's'
         # Get current gaze direction
@@ -971,6 +1039,7 @@ while cap.isOpened():
         calibration_offset_pitch = 0 - raw_pitch
         
         print(f"[Screen Calibrated] Offset Yaw: {calibration_offset_yaw:.2f}, Offset Pitch: {calibration_offset_pitch:.2f}")
+        log_event("recenter", {"offset_yaw": calibration_offset_yaw, "offset_pitch": calibration_offset_pitch})
     elif key == ord('x'):
         # Drop a marker at the current gaze∩monitor point
         if (monitor_corners is not None and monitor_center_w is not None and monitor_normal_w is not None
@@ -1022,6 +1091,8 @@ while cap.isOpened():
                             if 0.0 <= a <= 1.0 and 0.0 <= b <= 1.0:
                                 gaze_markers.append((a, b))
                                 print(f"[Marker] Added at a={a:.3f}, b={b:.3f}")
+                                log_event("marker", {"a": a, "b": b, "screen_x": log_row.get("screen_x"),
+                                                     "screen_y": log_row.get("screen_y")})
                             else:
                                 print("[Marker] Gaze not on monitor; no marker.")
                         else:
@@ -1031,5 +1102,10 @@ while cap.isOpened():
 
 
 cap.release()
+face_mesh.close()
+if logger is not None:
+    logger.close()
+    print(f"[Session] Saved {logger.frames} frames to {logger.dir}")
+    print(f"[Session] Analyze with: python analyze_session.py \"{logger.dir}\"")
 
 cv2.destroyAllWindows()
