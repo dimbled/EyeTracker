@@ -74,6 +74,8 @@ Command-line options
 | Option | Meaning |
 | --- | --- |
 | `--camera N` | camera index (default 0) |
+| `--list-cameras` | list camera indices that deliver frames, then exit |
+| `--camera-backend auto\|dshow\|msmf\|...` | force an OpenCV capture backend (auto tries DirectShow, then MSMF on Windows) |
 | `--video FILE` | process a video file instead of a camera |
 | `--width W --height H` | request a camera resolution |
 | `--sessions-dir DIR` | where sessions are saved (default `Webcam3DTracker/sessions`) |
@@ -175,7 +177,13 @@ pipeline. They don't need a camera or MediaPipe.
 Troubleshooting
 -----
 - If gaze is jittery, increase `filter_length` in `MonitorTracking.py`.
-- If the wrong camera opens, use `--camera 1` (or 2, ...).
+- If the wrong camera opens, use `--camera 1` (or 2, ...). `--list-cameras` shows which indices work.
+- **"can't grab frame" / 0 frames saved (Windows):** another app has the webcam. A webcam can only be
+  used by one app at a time, so OBS, Teams, Zoom, the Camera app or an earlier tracker run will block
+  it. Close the other app. **Recording with OBS:** keep the webcam source in OBS, click
+  **Start Virtual Camera**, run `python MonitorTracking.py --list-cameras`, then pass the OBS Virtual
+  Camera index, usually the highest one, e.g. `python MonitorTracking.py --overlay --camera 2`. The
+  tracker now tries DirectShow before MSMF, retries failed reads, and reopens the camera before giving up.
 - If the cursor sticks to an edge, keep looking around the screen so the canvas can grow, or press
   V to start over after moving your chair.
 - For better accuracy, use consistent, frontal lighting.
