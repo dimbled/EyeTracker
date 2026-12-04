@@ -1,7 +1,9 @@
 import argparse
+import os
+# Avoid Windows Media Foundation hardware-transform failures ("can't grab frame"); must precede cv2 import.
+os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
 import cv2
 import numpy as np
-import os
 import sys
 import time
 import math
@@ -12,6 +14,7 @@ import threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gazegaze import __version__ as GAZEGAZE_VERSION
+from gazegaze.camera import BACKENDS, RobustReader, list_cameras, open_camera
 from gazegaze.canvas import ProgressiveCanvas, FixedCanvas
 from gazegaze.datalog import SessionLogger, write_latest_position
 from gazegaze.geometry import gaze_angles
@@ -21,6 +24,8 @@ from gazegaze.landmarks import FaceLandmarks
 parser = argparse.ArgumentParser(description="Webcam 3D eye tracker with session logging and a self-calibrating screen canvas.")
 parser.add_argument("--camera", type=int, default=0, help="camera index (default 0)")
 parser.add_argument("--video", default=None, help="read frames from a video file instead of a camera")
+parser.add_argument("--camera-backend", choices=["auto"] + sorted(BACKENDS), default="auto",
+                    help="OpenCV capture backend (auto: DirectShow then MSMF on Windows)")
 parser.add_argument("--width", type=int, default=0, help="requested camera width, e.g. 1280 (default: camera default)")
 parser.add_argument("--height", type=int, default=0, help="requested camera height, e.g. 720")
 parser.add_argument("--sessions-dir", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "sessions"),
@@ -34,7 +39,18 @@ parser.add_argument("--fixed-canvas", action="store_true",
                     help="use the original fixed +/-15 x +/-5 degree mapping instead of the progressive canvas")
 parser.add_argument("--landmark-backend", choices=["auto", "solutions", "tasks"], default="auto",
                     help="MediaPipe API to use (auto picks the legacy API when installed)")
+parser.add_argument("--list-cameras", action="store_true", help="list camera indices that deliver frames, then exit")
 args = parser.parse_args()
+
+if args.list_cameras:
+    print("Probing cameras (this takes a few seconds)...")
+    cams = list_cameras(backend=args.camera_backend)
+    for i, backend, cw, ch in cams:
+        print(f"  --camera {i}   {cw}x{ch}   (backend {backend})")
+    if not cams:
+        print("  No cameras delivered frames. Close apps that use the webcam (OBS, Teams, Zoom) and retry.")
+    print("OBS Virtual Camera (after 'Start Virtual Camera' in OBS) is usually the highest index.")
+    sys.exit(0)
 
 # The 'keyboard' package gives held-key orbit control and a global F7 hotkey, but it
 # needs root on Linux and is unreliable on macOS. Fall back to OpenCV key presses.
@@ -105,13 +121,19 @@ face_mesh = FaceLandmarks(backend=args.landmark_backend)
 print(f"[Landmarks] mediapipe {face_mesh.version}, backend={face_mesh.backend}")
 
 # === Open webcam ===
-cap = cv2.VideoCapture(args.video if args.video else args.camera)
-if args.width:
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, args.width)
-if args.height:
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, args.height)
-if not cap.isOpened():
-    sys.exit(f"Could not open {args.video!r}." if args.video else f"Could not open camera {args.camera}. Try --camera 1.")
+if args.video:
+    cap = cv2.VideoCapture(args.video)
+    if not cap.isOpened():
+        sys.exit(f"Could not open {args.video!r}.")
+    camera_backend = "file"
+else:
+    try:
+        raw_cap, camera_backend = open_camera(args.camera, args.camera_backend, args.width, args.height)
+    except RuntimeError as e:
+        sys.exit(f"[Camera] {e}")
+    print(f"[Camera] Camera {args.camera} opened with backend '{camera_backend}'.")
+    cap = RobustReader(raw_cap, args.camera, camera_backend, requested_backend=args.camera_backend,
+                       width=args.width, height=args.height)
 w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
 h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
 
@@ -134,6 +156,7 @@ if not args.no_log:
         "camera_width": w,
         "camera_height": h,
         "camera_fps": cap.get(cv2.CAP_PROP_FPS),
+        "camera_backend": camera_backend,
         "mediapipe": face_mesh.version,
         "landmark_backend": face_mesh.backend,
         "filter_length": filter_length,

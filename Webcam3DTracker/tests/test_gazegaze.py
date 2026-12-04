@@ -239,3 +239,71 @@ def test_overlay_reads_position(tmp_path):
     assert read_position(str(p)) == (12, 34)
     p.write_text("garbage")
     assert read_position(str(p)) is None
+
+
+# ------------------------------------------------------------------ camera
+class FakeCap:
+    def __init__(self, script):
+        self.script = list(script)  # True = good frame, False = failed read
+        self.released = False
+
+    def isOpened(self):
+        return not self.released
+
+    def read(self):
+        ok = self.script.pop(0) if self.script else False
+        return (True, np.zeros((4, 4, 3), np.uint8)) if ok else (False, None)
+
+    def get(self, prop):
+        return 0
+
+    def release(self):
+        self.released = True
+
+
+def test_robust_reader_retries_and_reopens(monkeypatch):
+    pytest.importorskip("cv2")
+    from gazegaze import camera
+
+    monkeypatch.setattr(camera.time, "sleep", lambda s: None)
+    reopened = []
+
+    def fake_open(index, backend="auto", width=0, height=0):
+        reopened.append(backend)
+        return FakeCap([True]), "dshow"
+
+    monkeypatch.setattr(camera, "open_camera", fake_open)
+    r = camera.RobustReader(FakeCap([True, False, False, True] + [False] * 20), 0, "msmf", max_failures=10)
+    assert r.read()[0]                 # good
+    assert r.read()[0]                 # two failures, then recovers
+    assert r.failures == 0 and not reopened
+    assert r.read()[0]                 # 10 failures -> reopen -> good frame
+    assert reopened == ["auto"] and r.backend == "dshow"
+
+
+def test_robust_reader_gives_up(monkeypatch):
+    pytest.importorskip("cv2")
+    from gazegaze import camera
+
+    t = {"now": 0.0}
+    monkeypatch.setattr(camera.time, "monotonic", lambda: t["now"])
+
+    def fake_sleep(s):
+        t["now"] += 1.0
+
+    monkeypatch.setattr(camera.time, "sleep", fake_sleep)
+    monkeypatch.setattr(camera, "open_camera",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("busy")))
+    r = camera.RobustReader(FakeCap([]), 0, "dshow", give_up_s=5.0)
+    assert r.read() == (False, None)
+
+
+def test_backend_order(monkeypatch):
+    pytest.importorskip("cv2")
+    from gazegaze import camera
+
+    monkeypatch.setattr(camera.sys, "platform", "win32")
+    assert camera.backend_order() == ["dshow", "msmf", "any"]
+    assert camera.backend_order("msmf") == ["msmf"]
+    monkeypatch.setattr(camera.sys, "platform", "linux")
+    assert camera.backend_order() == ["any"]
