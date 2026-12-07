@@ -8,7 +8,9 @@ Usage:
 Writes into SESSION/analysis/:
     summary.json    duration, fps, tracking rate, screen coverage, fixation stats
     fixations.csv   detected fixations (start, end, duration, x, y)
-    heatmap.png     gaze density over the screen
+    heatmap.png           seconds of gaze over the screen, with a colour bar
+    heatmap_timeline.png  one heatmap per 30 s of the session, on a shared scale
+    heatmap.npz           raw heatmap grid for notebooks
     scanpath.png    fixations in order, circle size ~ duration
     aois.csv        per-AOI fixations, dwell time, time to first fixation (with --aois)
     replay.mp4      animated gaze replay (with --replay; see also replay_session.py)
@@ -25,6 +27,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gazegaze.analysis import analyze  # noqa: E402
+from gazegaze.heatmap import HeatmapConfig  # noqa: E402
 
 DEFAULT_SESSIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sessions")
 
@@ -48,6 +51,17 @@ def main(argv=None):
                    help="fixation dispersion threshold in px (default 3%% of screen diagonal)")
     p.add_argument("--min-fixation", type=float, default=0.1, help="minimum fixation duration in s (default 0.1)")
     p.add_argument("--replay", action="store_true", help="also render an animated replay.mp4")
+    g = p.add_argument_group("heatmap")
+    g.add_argument("--heatmap-weight", choices=("time", "samples", "fixations"), default="time",
+                   help="what each gaze point counts for (default: seconds of dwell)")
+    g.add_argument("--heatmap-source", choices=("screen", "reprojected"), default="screen",
+                   help="logged screen pixels, or yaw/pitch re-mapped with the final canvas")
+    g.add_argument("--heatmap-sigma", type=float, default=None,
+                   help="blur radius in px (default 2%% of screen diagonal)")
+    g.add_argument("--heatmap-chunk", type=float, default=30.0,
+                   help="seconds per timeline panel, counted from session start (default 30; 0 disables)")
+    g.add_argument("--include-uncalibrated", action="store_true",
+                   help="keep frames from before the first calibration (C)")
     a = p.parse_args(argv)
 
     if a.latest:
@@ -57,8 +71,10 @@ def main(argv=None):
     else:
         p.error("give a session folder or --latest")
 
+    cfg = HeatmapConfig(weighting=a.heatmap_weight, source=a.heatmap_source, sigma_px=a.heatmap_sigma,
+                        chunk_s=a.heatmap_chunk, skip_uncalibrated=not a.include_uncalibrated)
     summary = analyze(session, out_dir=a.out, background=a.background, aoi_path=a.aois,
-                      max_dispersion=a.dispersion, min_duration=a.min_fixation)
+                      max_dispersion=a.dispersion, min_duration=a.min_fixation, heatmap_cfg=cfg)
     out_dir = a.out or os.path.join(session, "analysis")
     if a.replay:
         from gazegaze.replay import Replay

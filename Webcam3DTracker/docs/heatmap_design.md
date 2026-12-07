@@ -1,8 +1,12 @@
 # Session gaze heatmap: design (scaffold)
 
-Status: scaffold for review. Interfaces are in `gazegaze/heatmap.py`; bodies raise
-`NotImplementedError`. Test skeletons are in `tests/test_heatmap.py` (skipped).
-Nothing in the current pipeline changes until this is approved.
+Status: implemented in `gazegaze/heatmap.py`, tested in `tests/test_heatmap.py`, and
+called from `analysis.analyze()`.
+
+Decisions from review:
+- Default source is the logged pixels; `--heatmap-source reprojected` is opt-in.
+- The timeline uses fixed 30 s chunks counted from session start (t = 0), so chunk k
+  covers the same seconds in every session. The last chunk is cut short.
 
 ## Goal
 
@@ -25,7 +29,7 @@ session, that is accurate enough to trust and can be compared across time and se
 4. **No scale.** The image is normalised to its own peak with no legend, so you cannot tell
    two seconds from two minutes. The new one has a colour bar in seconds of gaze.
 5. **One picture for the whole session.** "Throughout the session" is answered by a
-   timeline: the session split into N equal parts (default 4), drawn on a shared scale.
+   timeline: one panel per 30 s chunk, drawn on a shared scale.
 6. **No numbers.** `summary.json` gets a `heatmap` block: peak point, total gaze seconds,
    share of gaze per screen region (4 x 3), and a 0-1 spread score.
 
@@ -38,14 +42,14 @@ session, that is accurate enough to trust and can be compared across time and se
 | `DensityGrid` | heatmap.py | raw and smoothed seconds-per-cell, cell size, time range |
 | `select_samples` | heatmap.py | valid frames, calibration filter, weighting |
 | `reproject_to_canvas` | heatmap.py | yaw/pitch to pixels with one canvas |
-| `accumulate`, `time_slices` | heatmap.py | bin and blur, whole session or per slice |
+| `accumulate`, `chunk_edges`, `time_slices` | heatmap.py | bin and blur, whole session or per 30 s chunk |
 | `render_heatmap`, `render_timeline` | heatmap.py | images, shared scale, colour bar |
 | `heatmap_stats`, `save_grid`, `load_grid` | heatmap.py | numbers for summary and notebooks |
 | `build_session_heatmaps` | heatmap.py | single entry point |
 | `analyze()` | analysis.py | calls `build_session_heatmaps` instead of `heatmap_image` |
 | CLI flags | analyze_session.py | see below |
 
-`analysis.heatmap_image` stays as a thin wrapper so notebooks and `replay.py` keep working.
+`analysis.heatmap_image` stays as the simple version for notebooks.
 
 ## Data flow
 
@@ -62,7 +66,8 @@ gaze.csv + events.csv
 ## Outputs (in `SESSION/analysis/`)
 
 - `heatmap.png`: whole session, colour bar, optional screenshot and AOIs (replaces current).
-- `heatmap_timeline.png`: one panel per time slice, labelled `0:00-1:15` etc.
+- `heatmap_timeline.png`: one panel per 30 s chunk, labelled `0:00-0:30` etc. Up to 16
+  chunks are tiled 4 per row, longer sessions 6 per row (a 10-minute session is 20 panels).
 - `heatmap.npz`: raw grid for notebooks and comparing sessions.
 - `summary.json` gains `"heatmap": {config, dropped, whole: {...}, slices: [...]}`.
 
@@ -73,16 +78,17 @@ gaze.csv + events.csv
 | `--heatmap-weight time\|samples\|fixations` | time | what each point counts for |
 | `--heatmap-source screen\|reprojected` | screen | logged pixels or re-mapped with final canvas |
 | `--heatmap-sigma PX` | 2% of diagonal | blur radius |
-| `--heatmap-slices N` | 4 | timeline panels (0 disables) |
+| `--heatmap-chunk S` | 30 | seconds per timeline panel, from session start (0 disables) |
 | `--include-uncalibrated` | off | keep frames before the first calibration |
 
-## Open questions for review
+## Density units
 
-1. Default `source`: keep `screen` (matches what the cursor did live) or switch to
-   `reprojected` (more consistent across the session)? I lean to `screen` by default, with
-   reprojected as an option, until we've compared them on real sessions.
-2. Timeline slicing: equal time parts (proposed), or split at calibration/recenter events?
-3. Is an animated "heatmap building up" video wanted? It's left out of this scaffold; the
-   replay video already shows motion over time.
-4. Cross-session aggregate (e.g. average heatmap of several users on the same screen)?
-   `heatmap.npz` makes this easy to add later; not in this scope.
+`DensityGrid.smoothed` is "seconds of gaze nearby": each sample adds its weight times a
+Gaussian whose peak is 1 (sigma = 2% of the screen diagonal). A point looked at steadily
+for 5 s reads 5 s at its centre, whatever the cell size, so the colour bar means the same
+thing on every screen.
+
+## Not in scope
+
+- An animated "heatmap building up" video (the replay video already shows motion).
+- Cross-session averages. `heatmap.npz` plus fixed 30 s chunks make this easy to add.
