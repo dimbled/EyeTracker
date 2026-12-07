@@ -150,8 +150,18 @@ Analysis output
 - `fixations.csv`: fixations found by dispersion-threshold detection (I-DT). The default threshold is 3%
   of the screen diagonal with a 100 ms minimum; change it with `--dispersion` and `--min-fixation`.
   Gaps longer than 75 ms, such as blinks or a lost face, end a fixation.
-- `heatmap.png`: gaze density, optionally over a screenshot (`--background`).
+- `heatmap.png`: where you looked over the whole session, optionally over a screenshot (`--background`).
+  Each frame counts for the time it was on screen (so a low frame rate doesn't under-count), frames
+  before the first calibration are left out, and the colour bar reads in **seconds of gaze nearby**:
+  a spot looked at steadily for 5 s reads 5 s.
+- `heatmap_timeline.png`: one heatmap per 30 s of the session, counted from the start (0:00-0:30,
+  0:30-1:00, ...; the last one is cut short), all on one colour scale. Panel *k* covers the same seconds
+  in every session, so sessions can be compared side by side.
+- `heatmap.npz`: the raw heatmap grid, for notebooks (`gazegaze.heatmap.load_grid`).
 - `scanpath.png`: numbered fixations, with circle area proportional to duration.
+- `summary.json` → `heatmap`: the peak point, total seconds of gaze, the share of gaze in each of 12
+  screen regions (4 × 3, e.g. "top left") and the top 3, a 0-1 `spread` score (0 = one spot, 1 = even),
+  the same numbers per 30 s chunk, and how many frames were left out and why.
 - `replay.mp4`: with `--replay`, an animated replay of the session.
 - `aois.csv`: with `--aois`, the fixation count, dwell time and time to first fixation for each area.
   The AOI file is JSON:
@@ -159,6 +169,16 @@ Analysis output
   [{"name": "header", "x": 0, "y": 0, "w": 1920, "h": 120},
    {"name": "sidebar", "x": 0, "y": 120, "w": 300, "h": 960}]
   ```
+
+Heatmap options:
+
+| Option | Meaning |
+| --- | --- |
+| `--heatmap-weight time\|samples\|fixations` | what each gaze point counts for (default `time`) |
+| `--heatmap-source screen\|reprojected` | logged pixels (default), or yaw/pitch re-mapped with the final canvas so early frames match later ones |
+| `--heatmap-sigma PX` | blur radius (default 2% of the screen diagonal) |
+| `--heatmap-chunk S` | seconds per timeline panel (default 30; 0 turns the timeline off) |
+| `--include-uncalibrated` | keep frames from before the first calibration |
 
 The same functions are available in Python (`gazegaze.analysis.load_session`, `detect_fixations`,
 `heatmap_image`, ...) for notebooks.

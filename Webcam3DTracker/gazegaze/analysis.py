@@ -189,7 +189,11 @@ def _canvas(w, h, background=None):
 
 
 def heatmap_image(x, y, width, height, sigma_px=None, background=None, alpha=0.6, weights=None):
-    """Gaussian-smoothed gaze density over the screen, as a BGR image."""
+    """Gaussian-smoothed gaze density over the screen, as a BGR image.
+
+    Simple version for notebooks. ``analyze()`` uses ``gazegaze.heatmap``,
+    which weights by time, adds a colour bar and a 30 s timeline.
+    """
     import cv2
 
     x = np.asarray(x, float)
@@ -254,13 +258,16 @@ def draw_aois(img, aois):
 
 # ------------------------------------------------------------------ pipeline
 def analyze(session_dir, out_dir=None, background=None, aoi_path=None,
-            max_dispersion=None, min_duration=0.1):
+            max_dispersion=None, min_duration=0.1, heatmap_cfg=None):
     """Run the full analysis and write results into ``out_dir``.
 
-    Writes summary.json, fixations.csv, heatmap.png, scanpath.png and, when
-    AOIs are given, aois.csv. Returns the summary dict.
+    Writes summary.json, fixations.csv, heatmap.png, heatmap_timeline.png,
+    heatmap.npz, scanpath.png and, when AOIs are given, aois.csv. Returns the
+    summary dict. ``heatmap_cfg`` is a ``heatmap.HeatmapConfig``.
     """
     import cv2
+
+    from .heatmap import HeatmapConfig, build_session_heatmaps
 
     session = load_session(session_dir)
     out_dir = out_dir or os.path.join(session_dir, "analysis")
@@ -293,12 +300,15 @@ def analyze(session_dir, out_dir=None, background=None, aoi_path=None,
             wr.writeheader()
             wr.writerows(stats)
 
-    heat = heatmap_image(x, y, w, h, background=background)
+    cfg = heatmap_cfg or HeatmapConfig()
+    if cfg.fixation_dispersion_px is None:
+        cfg.fixation_dispersion_px = max_dispersion
+    cfg.min_fixation_s = min_duration
+    summary["heatmap"] = build_session_heatmaps(session, out_dir, cfg, background=background, aois=aois)
+
     scan = scanpath_image(fixations, w, h, background=background)
     if aois:
-        draw_aois(heat, aois)
         draw_aois(scan, aois)
-    cv2.imwrite(os.path.join(out_dir, "heatmap.png"), heat)
     cv2.imwrite(os.path.join(out_dir, "scanpath.png"), scan)
 
     with open(os.path.join(out_dir, "summary.json"), "w") as f:
